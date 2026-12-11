@@ -23,6 +23,29 @@ const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } cat
 const LB_PER_KG = 2.2046
 const toKg = (lbs) => Math.round(lbs / LB_PER_KG * 2) / 2   // nearest 0.5 kg
 const toLbs = (kg) => Math.round(kg * LB_PER_KG)
+// ---- per-set units ----
+// Each logged weight remembers the unit it was typed in (workout_logs.unit = 'kg' | 'lb').
+// The number itself is stored exactly as typed; it is only converted for display.
+// Sets logged before units were saved have no unit: they show as typed, never converted.
+const isNum = (v) => hasVal(v) && !isNaN(Number(v))
+const unitOf = (useKg) => (useKg ? 'kg' : 'lb')
+const showVal = (e, useKg) => {
+  if (!e) return ''
+  const v = e.value ?? ''
+  const cur = unitOf(useKg)
+  if ((e.unit !== 'kg' && e.unit !== 'lb') || e.unit === cur || !isNum(v)) return v
+  return String(cur === 'kg' ? toKg(Number(v)) : toLbs(Number(v)))
+}
+// Is the number logged for this exercise a weight (so lb/kg applies)? Times, heights,
+// distances and plain rep counts are not, and must never be converted.
+const NOT_A_WEIGHT = /\b(fly|flies|sprints?|jumps?|bounds?|hops?|vertical|rsi|100 ?m|bike|shuttles?|run|runs|tempo|hurdles?|float|starts?|push ?ups?|chin ?ups?|pull ?ups?|dips?|toes to bar|dragon flag|leg raises?|planks?|nordic|rollouts?)\b/
+const isWeightEx = (name, sync, lx, tests) => {
+  if (sync && sync.unit !== 'lbs') return false                 // timed / measured tests
+  if ([].concat(lx?.prKey || []).some(k => tests[k]?.unit === 'lbs')) return true   // a tested barbell lift
+  const n = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  if (/\bweighted\b/.test(n)) return true
+  return !NOT_A_WEIGHT.test(n)
+}
 const today = () => new Date().toISOString().slice(0, 10)
 const logKey = (b, w, d, ei, si) => `${b}-${w}-${d}-${ei}-${si}`
 const noteKey = (b, w, d, ei) => `${b}-${w}-${d}-${ei}`
@@ -46,6 +69,8 @@ const fmtYmd = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x }
 const mondayOf = (d) => { const x = new Date(d); return addDays(x, -((x.getDay() + 6) % 7)) }
 const parseYmd = (s) => (s ? new Date(s + 'T00:00:00') : new Date())
+const DOW3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const shortDate = (d) => `${DOW3[d.getDay()]} ${MON3[d.getMonth()]} ${d.getDate()}`
 const weekdayOffset = (header, fi) => { const m = String(header || '').toLowerCase().match(/sunday|monday|tuesday|wednesday|thursday|friday|saturday/); return m ? (WD[m[0]] + 6) % 7 : Math.min(Math.max(fi, 0), 6) }
 
 function templateSetCount(ex) {
@@ -156,7 +181,7 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
       .eq('athlete_id', athlete.id).eq('template', tid)
     if (error) { setNeedsSetup(true); return }
     const m = {}
-    data.forEach(r => { m[logKey(r.block, r.week, r.day, r.ex_index, r.set_index)] = { value: r.value, ex_name: r.ex_name } })
+    data.forEach(r => { m[logKey(r.block, r.week, r.day, r.ex_index, r.set_index)] = { value: r.value, ex_name: r.ex_name, unit: r.unit || null } })
     setLogs(m)
   }
 
@@ -213,23 +238,26 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
   // effective exercise name (athlete swap wins over template)
   const effName = (exIdx, ex) => aEdits[editKey(block, dayKey, exIdx, 'exercise')] ?? ex.exercise
 
-  function upsertRow(exIdx, ex, setIdx, value) {
+  function upsertRow(exIdx, ex, setIdx, value, unit) {
     const row = {
       athlete_id: athlete.id, template: templateId,
       block, week, day: dayKey, ex_index: exIdx, ex_name: effName(exIdx, ex),
       set_index: setIdx, value: hasVal(value) ? String(value) : null,
+      unit: unit || null,
       logged_at: new Date().toISOString(),
     }
     return sb.from('workout_logs').upsert(row, { onConflict: 'athlete_id,template,block,week,day,ex_index,set_index' })
   }
 
-  function saveSet(exIdx, ex, setIdx, raw) {
+  // isWeight: the number is a weight, so remember which unit (lb/kg) it was typed in
+  function saveSet(exIdx, ex, setIdx, raw, isWeight) {
     if (blocked()) return
     const k = logKey(block, week, dayKey, exIdx, setIdx)
-    setLogs(prev => ({ ...prev, [k]: { value: raw, ex_name: effName(exIdx, ex) } }))
+    const unit = isWeight && isNum(raw) ? unitOf(useKg) : null
+    setLogs(prev => ({ ...prev, [k]: { value: raw, ex_name: effName(exIdx, ex), unit } }))
     clearTimeout(timers.current[k])
     timers.current[k] = setTimeout(async () => {
-      const { error } = await upsertRow(exIdx, ex, setIdx, raw)
+      const { error } = await upsertRow(exIdx, ex, setIdx, raw, unit)
       if (error) setNeedsSetup(true)
     }, 700)
   }
@@ -315,7 +343,7 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
       const e = logs[logKey(b, w, d, exIdx, s)]
       if (!e) return ''
       if (nm && e.ex_name && e.ex_name.toLowerCase() !== nm) return ''   // this log belongs to a different exercise
-      return e.value ?? ''
+      return showVal(e, useKg)   // shown in the unit the athlete is viewing
     })
   }
 
@@ -345,8 +373,8 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
       const p = k.split('-')            // [b, w, day, ei, si]
       const b = parseInt(p[0]), d = p[2], ei = p[3], si = parseInt(p[4])
       const gk = `${b}-${d}-${ei}`
-      if (!groups[gk]) groups[gk] = { chron: chronKey(b, d), name: v.ex_name || '', vals: {} }
-      if (hasVal(v.value)) groups[gk].vals[si] = v.value
+      if (!groups[gk]) groups[gk] = { chron: chronKey(b, d), b, d, ei: parseInt(ei), name: v.ex_name || '', vals: {} }
+      if (hasVal(v.value)) groups[gk].vals[si] = v
     })
     let best = null, bestChron = -1
     const target = name.toLowerCase()
@@ -356,11 +384,24 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
       }
     })
     if (!best) return null
-    return Object.keys(best.vals).map(Number).sort((a, b) => a - b).map(k => best.vals[k]).filter(hasVal)
+    // converted to the unit currently being viewed; flipping lb/kg re-renders this
+    const sets = Object.keys(best.vals).map(Number).sort((a, b) => a - b).map(k => best.vals[k])
+    const nums = sets.filter(e => isNum(e.value))
+    const out = sets.map(e => showVal(e, useKg)).filter(hasVal)
+    // label the unit only when every number in that session has a known unit
+    out.unit = nums.length && nums.every(e => e.unit === 'kg' || e.unit === 'lb') ? unitOf(useKg) : ''
+    // what was prescribed that day (sets x reps), so "185 · 195 · 195" has its reps next to it
+    const pex = tmpl.blocks[best.b]?.[best.d]?.exercises?.[best.ei] || {}
+    out.reps = hasVal(pex.reps) ? String(pex.reps).trim() : ''
+    out.sets = hasVal(pex.sets) ? String(pex.sets).trim() : ''
+    out.date = shortDate(dateOf(best.b, best.d))
+    return out
   }
 
   // The most recent note written on this exercise (by name) in an EARLIER session,
   // so last week's "missed 94" shows up when the athlete opens this week's session.
+  // Only notes from this week or last week count: an old note ("only 6 reps last set"
+  // from two months ago) is no longer useful context. Returned with its date.
   const lastNoteByName = (name) => {
     if (!name) return null
     const cur = chronKey(block, dayKey)
@@ -369,8 +410,10 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
     Object.entries(notes).forEach(([k, text]) => {
       if (!hasVal(text) || (noteNames[k] || '').toLowerCase() !== target) return
       const p = k.split('-')            // [b, w, day, ei]
-      const c = chronKey(parseInt(p[0]), p[2])
-      if (c < cur && c > bestChron) { best = text.trim(); bestChron = c }
+      const nb = parseInt(p[0])
+      if (nb < block - 1) return        // older than last week
+      const c = chronKey(nb, p[2])
+      if (c < cur && c > bestChron) { best = { text: text.trim(), date: shortDate(dateOf(nb, p[2])) }; bestChron = c }
     })
     return best
   }
@@ -620,11 +663,13 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
         const count = displayCount(i, ex, name)
         const swapped = name !== ex.exercise
         const lx = withLoad(ex, tests)   // % read from the note, lift from the name
+        const sync = syncTargetFor({ ...ex, exercise: name }, tests)
+        const isWeight = isWeightEx(name, sync, lx, tests)
         return (
           <ExerciseCard
             key={i} ex={ex} name={name} swapped={swapped} count={count} useKg={useKg}
             target={weightText(lx, week, prs, useKg)}
-            sync={syncTargetFor({ ...ex, exercise: name }, tests)}
+            sync={sync} isWeight={isWeight}
             vals={valsAt(block, week, dayKey, i, count, name)}
             note={notes[noteKey(block, week, dayKey, i)] ?? ''}
             lastNote={lastNoteByName(name)}
@@ -633,7 +678,7 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
             needsMax={!!lx.pct && !!lx.prKey && getPR(prs, lx.prKey) == null}
             videoUrl={videos[videoKey(name)]}
             canRemove={count > 1}
-            onSet={(si, v) => saveSet(i, ex, si, v)}
+            onSet={(si, v) => saveSet(i, ex, si, v, isWeight)}
             onAddSet={() => addSet(i, ex)}
             onRemoveSet={() => removeSet(i, ex)}
             onSwap={(newName) => swapExercise(i, ex, newName)}
@@ -647,7 +692,16 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
   )
 }
 
-function ExerciseCard({ ex, name, swapped, count, useKg, target, sync, vals, note, lastNote, lastTime, workingMax, needsMax, videoUrl, canRemove, onSet, onAddSet, onRemoveSet, onSwap, onNote, onLogTesting }) {
+// "185×6 · 195×6 · 195×6 lb" when a weight was lifted for a plain rep count,
+// otherwise "3×8-10: 185 · 195" so the reps are never missing.
+function lastTimeText(lt, isWeight) {
+  const u = lt.unit ? ` ${lt.unit}` : ''
+  if (isWeight && /^\d+$/.test(lt.reps || '')) return lt.map(v => isNaN(Number(v)) ? v : `${v}×${lt.reps}`).join(' · ') + u
+  const sr = lt.reps ? (lt.sets ? `${lt.sets}×${lt.reps}: ` : `×${lt.reps}: `) : ''
+  return sr + lt.join(' · ') + u
+}
+
+function ExerciseCard({ ex, name, swapped, count, useKg, isWeight, target, sync, vals, note, lastNote, lastTime, workingMax, needsMax, videoUrl, canRemove, onSet, onAddSet, onRemoveSet, onSwap, onNote, onLogTesting }) {
   const isWU = ex.series === 'WU'
   const loggable = !isWU && count > 0
   const setsReps = ex.sets && ex.reps ? `${ex.sets} × ${ex.reps}` : (ex.reps || ex.sets || '')
@@ -704,22 +758,22 @@ function ExerciseCard({ ex, name, swapped, count, useKg, target, sync, vals, not
       {ex.note && <div style={{ color: MUTED, fontSize: 12, marginTop: 6, fontStyle: 'italic' }}>{ex.note}</div>}
       {lastNote && (
         <div style={{ background: 'rgba(0,212,255,.08)', border: `1px solid rgba(0,212,255,.35)`, borderRadius: 8, padding: '7px 10px', marginTop: 8 }}>
-          <div style={{ color: ACCENT, fontSize: 9, fontWeight: 800, letterSpacing: 1, marginBottom: 2 }}>📝 YOUR NOTE LAST TIME</div>
-          <div style={{ color: TEXT, fontSize: 12, lineHeight: 1.4, whiteSpace: 'pre-wrap' }}>{lastNote}</div>
+          <div style={{ color: ACCENT, fontSize: 9, fontWeight: 800, letterSpacing: 1, marginBottom: 2 }}>📝 YOUR NOTE LAST TIME · {lastNote.date.toUpperCase()}</div>
+          <div style={{ color: TEXT, fontSize: 12, lineHeight: 1.4, whiteSpace: 'pre-wrap' }}>{lastNote.text}</div>
         </div>
       )}
       {loggable && (workingMax != null || (lastTime && lastTime.length > 0)) && (
         <div style={{ background: CARD2, borderRadius: 8, padding: '7px 10px', marginTop: 8 }}>
           {workingMax != null && <div style={{ fontSize: 11 }}><span style={{ color: MUTED, opacity: .8 }}>Working max </span><span style={{ color: ACCENT, fontWeight: 900, fontSize: 13 }}>{useKg ? `${toKg(workingMax)} kg` : `${workingMax} lb`}</span></div>}
-          {lastTime && lastTime.length > 0 && <div style={{ fontSize: 11, marginTop: workingMax != null ? 3 : 0 }}><span style={{ color: MUTED, opacity: .8 }}>Last time </span><span style={{ color: TEXT, fontWeight: 700 }}>{lastTime.join(' · ')}</span></div>}
+          {lastTime && lastTime.length > 0 && <div style={{ fontSize: 11, marginTop: workingMax != null ? 3 : 0 }}><span style={{ color: MUTED, opacity: .8 }}>Last time{lastTime.date ? ` (${lastTime.date})` : ''} </span><span style={{ color: TEXT, fontWeight: 700 }}>{lastTimeText(lastTime, isWeight)}</span></div>}
         </div>
       )}
 
-      {loggable && target && (
+      {loggable && isWeight && (
         <div style={{ color: MUTED, fontSize: 10, fontWeight: 800, letterSpacing: 1, marginTop: 10 }}>ENTERING IN {useKg ? 'KG' : 'LB'}</div>
       )}
       {loggable && (
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: target ? 4 : 12 }}>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: isWeight ? 4 : 12 }}>
           {Array.from({ length: count }, (_, s) => {
             const v = vals[s] ?? ''
             const filled = hasVal(v)

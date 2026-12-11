@@ -174,7 +174,7 @@ export default function CoachOnline({ athletes = [], allTemplates = {}, removedT
     let all = [], from = 0
     while (true) {
       const { data, error } = await sb.from('workout_logs')
-        .select('athlete_id,template,block,week,day,ex_index,set_index,value,logged_at').range(from, from + 999)
+        .select('athlete_id,template,block,week,day,ex_index,set_index,value,unit,logged_at').range(from, from + 999)
       if (error) break
       if (data) all = all.concat(data)
       if (!data || data.length < 1000) break
@@ -417,7 +417,7 @@ function ProgramEditor({ assignment, allTemplates, sb, athleteName, logs = [], n
   const athleteSets = (w, d, exIdx) => mine(logs)
     .filter(l => l.block === w && l.day === d && l.ex_index === exIdx && l.value != null && String(l.value).trim() !== '')
     .sort((a, b) => (a.set_index ?? 0) - (b.set_index ?? 0))
-    .map(l => String(l.value).trim())
+    .map(l => String(l.value).trim() + (l.unit === 'kg' || l.unit === 'lb' ? ' ' + l.unit : ''))
   const athleteNote = (w, d, exIdx) => {
     const r = mine(notes).find(n => n.block === w && n.day === d && n.ex_index === exIdx && n.note && n.note.trim())
     return r ? r.note.trim() : ''
