@@ -74,6 +74,7 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
   const [videos, setVideos] = useState({}) // videoKey(exercise name) -> demo video url
   const [logs, setLogs] = useState({})     // logKey -> { value }  (key present => set exists)
   const [notes, setNotes] = useState({})   // noteKey -> text  (per-exercise free-text note)
+  const [noteNames, setNoteNames] = useState({}) // noteKey -> exercise name the note was written on
   const [aEdits, setAEdits] = useState({}) // editKey -> value  (athlete overrides, e.g. swapped exercise)
   const [block, setBlock] = useState(() => preview ? 1 : lsGet('ws_ap_block', blocks[0] || 1))
   const [week, setWeek] = useState(() => preview ? 1 : lsGet('ws_ap_week', 1))
@@ -172,9 +173,14 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
     const { data, error } = await sb.from('workout_notes').select('*')
       .eq('athlete_id', athlete.id).eq('template', tid)
     if (error) return
-    const m = {}
-    data.forEach(r => { m[noteKey(r.block, r.week, r.day, r.ex_index)] = r.note ?? '' })
+    const m = {}, nm = {}
+    data.forEach(r => {
+      const k = noteKey(r.block, r.week, r.day, r.ex_index)
+      m[k] = r.note ?? ''
+      nm[k] = r.ex_name || ''
+    })
     setNotes(m)
+    setNoteNames(nm)
   }
 
   // coach preview is read-only: nothing typed or tapped is written to the athlete's record
@@ -184,6 +190,7 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
     if (blocked()) return
     const k = noteKey(block, week, dayKey, exIdx)
     setNotes(prev => ({ ...prev, [k]: text }))
+    setNoteNames(prev => ({ ...prev, [k]: effName(exIdx, ex) }))
     clearTimeout(timers.current['n' + k])
     timers.current['n' + k] = setTimeout(async () => {
       if (hasVal(text)) {
@@ -350,6 +357,22 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
     })
     if (!best) return null
     return Object.keys(best.vals).map(Number).sort((a, b) => a - b).map(k => best.vals[k]).filter(hasVal)
+  }
+
+  // The most recent note written on this exercise (by name) in an EARLIER session,
+  // so last week's "missed 94" shows up when the athlete opens this week's session.
+  const lastNoteByName = (name) => {
+    if (!name) return null
+    const cur = chronKey(block, dayKey)
+    const target = name.toLowerCase()
+    let best = null, bestChron = -1
+    Object.entries(notes).forEach(([k, text]) => {
+      if (!hasVal(text) || (noteNames[k] || '').toLowerCase() !== target) return
+      const p = k.split('-')            // [b, w, day, ei]
+      const c = chronKey(parseInt(p[0]), p[2])
+      if (c < cur && c > bestChron) { best = text.trim(); bestChron = c }
+    })
+    return best
   }
 
   async function logToTesting(exIdx, ex) {
@@ -604,6 +627,7 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
             sync={syncTargetFor({ ...ex, exercise: name }, tests)}
             vals={valsAt(block, week, dayKey, i, count, name)}
             note={notes[noteKey(block, week, dayKey, i)] ?? ''}
+            lastNote={lastNoteByName(name)}
             lastTime={isLoggable(ex) ? lastTimeByName(name) : null}
             workingMax={getPR(prs, lx.prKey)}
             needsMax={!!lx.pct && !!lx.prKey && getPR(prs, lx.prKey) == null}
@@ -623,7 +647,7 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
   )
 }
 
-function ExerciseCard({ ex, name, swapped, count, useKg, target, sync, vals, note, lastTime, workingMax, needsMax, videoUrl, canRemove, onSet, onAddSet, onRemoveSet, onSwap, onNote, onLogTesting }) {
+function ExerciseCard({ ex, name, swapped, count, useKg, target, sync, vals, note, lastNote, lastTime, workingMax, needsMax, videoUrl, canRemove, onSet, onAddSet, onRemoveSet, onSwap, onNote, onLogTesting }) {
   const isWU = ex.series === 'WU'
   const loggable = !isWU && count > 0
   const setsReps = ex.sets && ex.reps ? `${ex.sets} × ${ex.reps}` : (ex.reps || ex.sets || '')
@@ -678,6 +702,12 @@ function ExerciseCard({ ex, name, swapped, count, useKg, target, sync, vals, not
         {needsMax && <span style={{ color: MUTED, fontWeight: 700, fontSize: 12, alignSelf: 'center' }}>add your max up top to see weights</span>}
       </div>
       {ex.note && <div style={{ color: MUTED, fontSize: 12, marginTop: 6, fontStyle: 'italic' }}>{ex.note}</div>}
+      {lastNote && (
+        <div style={{ background: 'rgba(0,212,255,.08)', border: `1px solid rgba(0,212,255,.35)`, borderRadius: 8, padding: '7px 10px', marginTop: 8 }}>
+          <div style={{ color: ACCENT, fontSize: 9, fontWeight: 800, letterSpacing: 1, marginBottom: 2 }}>📝 YOUR NOTE LAST TIME</div>
+          <div style={{ color: TEXT, fontSize: 12, lineHeight: 1.4, whiteSpace: 'pre-wrap' }}>{lastNote}</div>
+        </div>
+      )}
       {loggable && (workingMax != null || (lastTime && lastTime.length > 0)) && (
         <div style={{ background: CARD2, borderRadius: 8, padding: '7px 10px', marginTop: 8 }}>
           {workingMax != null && <div style={{ fontSize: 11 }}><span style={{ color: MUTED, opacity: .8 }}>Working max </span><span style={{ color: ACCENT, fontWeight: 900, fontSize: 13 }}>{useKg ? `${toKg(workingMax)} kg` : `${workingMax} lb`}</span></div>}
