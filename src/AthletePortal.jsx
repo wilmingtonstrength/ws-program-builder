@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { sb } from './supabaseClient'
 import {
   getTemplate, TEMPLATE_ID, loadAthletePRs, loadTests,
-  weightText, syncTargetFor, dayLabel, getPR,
+  weightText, syncTargetFor, dayLabel, getPR, loadAllTimeBest, beatsBest,
 } from './programEngine'
 import { loadVideos, videoKey, videoPlayer } from './videos'
 import { withLoad } from './loadParse'
@@ -461,11 +461,9 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
     let converted = bestLbs
     if (target.test_id === 'max_velocity') converted = Math.round((20.45 / best) * 100) / 100
 
-    const cur = prs[target.test_id]
-    let isPr = false
-    if (cur == null) isPr = true
-    else if (target.better === 'higher') isPr = converted > cur
-    else isPr = converted < cur
+    const { best: allTime, error: bestErr } = await loadAllTimeBest(athlete.id, target.test_id, target.better)
+    if (bestErr) { flash('Log failed: ' + bestErr.message, 'err'); return }
+    const isPr = beatsBest(converted, allTime, target.better)
 
     const label = target.test_id === 'max_velocity' ? `${best}s → ${converted} MPH`
       : td.feet_inches ? formatFeetInches(best)
@@ -495,9 +493,11 @@ export default function AthletePortal({ athlete, onLogout, preview = false, exit
     if (isNaN(n) || n <= 0) { flash('Enter a number first', 'err'); return }
     const lbs = useKg ? toLbs(n) : n
     if (cur != null && lbs === cur) return
+    const { best: allTime, error: bestErr } = await loadAllTimeBest(athlete.id, testId)
+    if (bestErr) { flash('Max didn’t save: ' + bestErr.message, 'err'); return }
     const { error } = await sb.from('results').insert({
       athlete_id: athlete.id, test_id: testId, test_date: today(),
-      raw_value: lbs, converted_value: lbs, unit: 'lbs', is_pr: cur == null || lbs > cur,
+      raw_value: lbs, converted_value: lbs, unit: 'lbs', is_pr: beatsBest(lbs, allTime),
     })
     if (error) { flash('Max didn’t save: ' + error.message, 'err'); return }
     setPrs(prev => ({ ...prev, [testId]: lbs }))

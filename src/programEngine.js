@@ -46,6 +46,28 @@ export async function loadAthletePRs(athleteId) {
   return map
 }
 
+// All-time best for one test, read fresh when a result is logged. PRs are judged
+// against this, NOT against loadAthletePRs (the most recent result, which drives
+// training weights and can go down). Returns { best: null } when nothing is logged yet.
+export async function loadAllTimeBest(athleteId, testId, better = 'higher') {
+  const { data, error } = await sb
+    .from('results')
+    .select('converted_value')
+    .eq('athlete_id', athleteId)
+    .eq('test_id', testId)
+    .not('converted_value', 'is', null)
+    .order('converted_value', { ascending: better === 'lower' })
+    .limit(1)
+  if (error) return { error }
+  return { best: data?.length ? Number(data[0].converted_value) : null }
+}
+
+// First result ever, or strictly better than the all-time best (a tie is not a PR).
+export function beatsBest(value, best, better = 'higher') {
+  if (best == null) return true
+  return better === 'lower' ? value < best : value > best
+}
+
 const PR_FALLBACKS = {
   jerk: ['push_press', 'press', 'overhead'],
   push_press: ['press', 'overhead'],
